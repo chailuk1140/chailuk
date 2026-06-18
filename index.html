@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>V4.1 Hybrid QR Scanner (Stable)</title>
+<script src="https://unpkg.com/html5-qrcode"></script>
+<style>
+body{font-family:Sarabun,sans-serif;background:#f5f7fb;margin:0;padding:20px}
+.container{max-width:520px;margin:auto;background:#fff;padding:20px;border-radius:15px;box-shadow:0 0 15px rgba(0,0,0,.1);text-align:center}
+select,button{width:100%;padding:10px;margin-bottom:10px;border-radius:8px}
+#reader{width:100%}
+.status{margin-top:10px;font-weight:bold;font-size:18px;min-height:40px}
+.success{color:green}.error{color:red}.info{color:#1976d2}
+.counter{margin-top:10px;color:#1976d2;font-weight:bold}
+#debug{margin-top:10px;background:#111;color:#0f0;font-size:13px;padding:10px;border-radius:8px;white-space:pre-wrap}
+</style>
+</head>
+<body>
+<div class="container">
+<h2>📷 V4.1 Hybrid Scanner</h2>
+
+<select id="room"></select>
+<select id="assignment"></select>
+
+<button type="button" onclick="switchCamera()">🔄 สลับกล้อง</button>
+
+<div id="reader"></div>
+
+<div class="counter">ส่งแล้ว: <span id="count">0</span></div>
+
+<div id="status" class="status">กำลังเปิดระบบ...</div>
+
+<div id="debug">waiting...</div>
+</div>
+
+<input id="hiddenScanner" type="text" autocomplete="off"
+style="position:absolute;left:-9999px;opacity:0;">
+
+<script>
+const GAS_URL="https://script.google.com/macros/s/AKfycbyfR0n2dxhI1CWnPYxFSql8ALqvsnxRYciWA2G4S5goWWAxUPtlPV6AUwZeT1RUAv-6/exec";
+
+let html5QrCode;
+let cameras=[];
+let camIndex=0;
+let lastValue="";
+let lastTime=0;
+let submitCount=0;
+let processing=false;
+
+loadConfig();
+initHiddenScanner();
+
+async function loadConfig(){
+ const res=await fetch(GAS_URL+"?action=config");
+ const data=await res.json();
+
+ const room=document.getElementById("room");
+ const assignment=document.getElementById("assignment");
+
+ room.innerHTML="";
+ assignment.innerHTML="";
+
+ data.rooms.forEach(r=>room.innerHTML+=`<option value="${r}">${r}</option>`);
+ data.assignments.forEach(a=>assignment.innerHTML+=`<option value="${a}">${a}</option>`);
+
+ startCamera();
+}
+
+async function startCamera(){
+ try{
+   html5QrCode=new Html5Qrcode("reader");
+   cameras=await Html5Qrcode.getCameras();
+
+   if(!cameras.length){
+      status("❌ ไม่พบกล้อง","error");
+      return;
+   }
+
+   camIndex=cameras.findIndex(c=>(c.label||"").toLowerCase().match(/back|rear|environment/));
+   if(camIndex<0) camIndex=0;
+
+   runCamera(camIndex);
+ }catch(e){
+   console.error(e);
+   status("❌ เปิดกล้องไม่ได้","error");
+ }
+}
+
+function switchCamera(){
+ if(cameras.length<2)return;
+ camIndex=(camIndex+1)%cameras.length;
+ runCamera(camIndex);
+}
+
+function runCamera(i){
+ const id=cameras[i].id;
+ if(html5QrCode.isScanning){
+   html5QrCode.stop().then(()=>start(id));
+ }else start(id);
+}
+
+function start(id){
+ html5QrCode.start({deviceId:id},{fps:10,qrbox:250},txt=>handleScan(txt))
+ .then(()=>status("📷 พร้อมสแกน","info"))
+ .catch(console.error);
+}
+
+function handleScan(raw){
+ if(processing)return;
+
+ const clean=normalize(raw);
+ const now=Date.now();
+
+ if(clean===lastValue && now-lastTime<1500) return;
+
+ processing=true;
+ lastValue=clean;
+ lastTime=now;
+
+ log(raw,clean);
+ submit(clean);
+}
+
+function initHiddenScanner(){
+ const input=document.getElementById("hiddenScanner");
+ input.focus();
+
+ input.addEventListener("keydown",e=>{
+   if(e.key==="Enter"){
+      e.preventDefault();
+      const val=input.value.trim();
+      input.value="";
+      if(val) handleScan(val);
+   }
+ });
+
+ document.addEventListener("click",e=>{
+   const tag=e.target.tagName;
+   if(tag!=="SELECT" && tag!=="BUTTON"){
+      input.focus();
+   }
+ });
+}
+
+function submit(studentId){
+ const room=document.getElementById("room").value;
+ const assignment=document.getElementById("assignment").value;
+
+ status("⏳ กำลังบันทึก...","info");
+
+ fetch(GAS_URL,{
+   method:"POST",
+   body:JSON.stringify({room,assignment,studentId})
+ })
+ .then(r=>r.json())
+ .then(data=>{
+    if(data.success){
+      submitCount++;
+      document.getElementById("count").textContent=submitCount;
+      status("✅ "+data.name,"success");
+    }else{
+      status("❌ "+data.message,"error");
+    }
+ })
+ .catch(()=>{
+    status("❌ เชื่อมต่อไม่ได้","error");
+ })
+ .finally(()=>{
+    processing=false;
+    const input=document.getElementById("hiddenScanner");
+    input.value="";
+    input.focus();
+ });
+}
+
+function status(msg,cls){
+ const s=document.getElementById("status");
+ s.className="status "+cls;
+ s.textContent=msg;
+}
+
+function log(raw,clean){
+ document.getElementById("debug").textContent=
+ "RAW   : "+raw+"\n"+
+ "CLEAN : "+clean+"\n"+
+ "TIME  : "+new Date().toLocaleTimeString();
+}
+
+function normalize(v){
+ return String(v||"")
+ .replace(/\u200B/g,"")
+ .replace(/\r/g,"")
+ .replace(/\n/g,"")
+ .trim();
+}
+</script>
+</body>
+</html>
